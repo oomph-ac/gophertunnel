@@ -362,11 +362,11 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 
 	case tagSlice:
 		// A list nested directly in a list never reads a tag, so the nesting limit is checked here too.
-		d.depth++
-		defer func() { d.depth-- }()
 		if d.depth >= maximumNestingDepth {
 			return MaximumDepthReachedError{}
 		}
+		d.depth++
+		defer func() { d.depth-- }()
 		listTypeByte, err := d.r.ReadByte()
 		if err != nil {
 			return BufferOverrunError{Op: "Slice"}
@@ -480,6 +480,10 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		case reflect.Struct:
 			// We first fetch a fields map from the sync.Pool. These maps already have a base size obtained
 			// from when they were used, meaning we don't have to re-allocate each element.
+			// Building the field lookup costs memory per field, however little the compound holds.
+			if err := d.r.reserve(int32(val.NumField()), 64); err != nil {
+				return err
+			}
 			fields := fieldMapPool.Get().(map[string]reflect.Value)
 			d.populateFields(val, fields)
 			for {

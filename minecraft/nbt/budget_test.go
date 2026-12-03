@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -223,6 +224,57 @@ func TestListNestingDepthLimited(t *testing.T) {
 	}
 	if err := decodeUntrusted(data, DefaultUntrustedBudget); !errors.As(err, new(MaximumDepthReachedError)) {
 		t.Fatalf("untrusted: err = %v, want MaximumDepthReachedError", err)
+	}
+}
+
+// nestedSlice returns a value of depth lists, each holding the next as its only element.
+func nestedSlice(depth int) any {
+	v := []any{}
+	for range depth - 1 {
+		v = []any{v}
+	}
+	return v
+}
+
+// TestListNestingBoundary checks that the encoder and decoder agree on the nesting limit: lists nested
+// exactly maximumNestingDepth deep round-trip, and one level more is refused by the encoder.
+func TestListNestingBoundary(t *testing.T) {
+	data, err := MarshalEncoding(nestedSlice(maximumNestingDepth), NetworkLittleEndian)
+	if err != nil {
+		t.Fatalf("encoding %d nested lists: %v", maximumNestingDepth, err)
+	}
+	var v any
+	if err := UnmarshalEncoding(data, &v, NetworkLittleEndian); err != nil {
+		t.Fatalf("decoding %d nested lists: %v", maximumNestingDepth, err)
+	}
+	if _, err := MarshalEncoding(nestedSlice(maximumNestingDepth+1), NetworkLittleEndian); !errors.As(err, new(MaximumDepthReachedError)) {
+		t.Fatalf("encoding %d nested lists: err = %v, want MaximumDepthReachedError", maximumNestingDepth+1, err)
+	}
+}
+
+// TestUntrustedBudgetChargesStructFieldLookup decodes an empty compound into a struct with 1000 fields.
+// Building the field lookup allocates per field however little the compound holds, so it must be charged.
+func TestUntrustedBudgetChargesStructFieldLookup(t *testing.T) {
+	fields := make([]reflect.StructField, 1000)
+	for i := range fields {
+		fields[i] = reflect.StructField{Name: fmt.Sprintf("F%d", i), Type: reflect.TypeFor[int32]()}
+	}
+	v := reflect.New(reflect.StructOf(fields))
+
+	dec := NewDecoderWithEncoding(bytes.NewBuffer([]byte{0x0A, 0x00, 0x00}), NetworkLittleEndian)
+	dec.Budget = NewBudget(8 << 10)
+	if err := dec.Decode(v.Interface()); !errors.As(err, new(BudgetExhaustedError)) {
+		t.Fatalf("err = %v, want BudgetExhaustedError", err)
+	}
+}
+
+// TestUntrustedBudgetReportedOnTruncatedVarint decodes an int32 list whose last value is cut off mid-varint
+// after passing the budget. The decoder must report the budget, not the truncation, since the budget ran out
+// first.
+func TestUntrustedBudgetReportedOnTruncatedVarint(t *testing.T) {
+	data := []byte{0x09, 0x00, 0x03, 0x0A, 0x00, 0x00, 0x00, 0x80, 0x80} // root int32 list of 5, the 4th cut off
+	if err := decodeUntrusted(data, 60); !errors.As(err, new(BudgetExhaustedError)) {
+		t.Fatalf("err = %v, want BudgetExhaustedError", err)
 	}
 }
 

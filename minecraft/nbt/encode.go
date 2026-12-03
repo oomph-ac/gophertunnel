@@ -206,6 +206,10 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		return e.Encoding.WriteString(e.w, val.String())
 
 	case reflect.Slice:
+		// A list nested directly in a list writes no tag, so the nesting limit is checked here too.
+		if e.depth >= maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
 		e.depth++
 		elemType := val.Type().Elem()
 		if elemType.Kind() == reflect.Interface {

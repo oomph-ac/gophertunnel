@@ -211,6 +211,9 @@ func (e networkLittleEndian) Int32Slice(r *offsetReader) ([]int32, error) {
 	for i := int32(0); i < n; i++ {
 		m[i], err = e.Int32(r)
 		if err != nil {
+			if err := r.overLimit(); err != nil {
+				return nil, err
+			}
 			return nil, BufferOverrunError{Op: "Int32Slice"}
 		}
 		if err := r.overLimit(); err != nil {
@@ -243,6 +246,9 @@ func (e networkLittleEndian) Int64Slice(r *offsetReader) ([]int64, error) {
 	for i := int32(0); i < n; i++ {
 		m[i], err = e.Int64(r)
 		if err != nil {
+			if err := r.overLimit(); err != nil {
+				return nil, err
+			}
 			return nil, BufferOverrunError{Op: "Int64Slice"}
 		}
 		if err := r.overLimit(); err != nil {
