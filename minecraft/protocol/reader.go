@@ -24,6 +24,9 @@ type Reader struct {
 	shieldID      int32
 	limitsEnabled bool
 	buf           [8]byte
+	// nbtBudget bounds all NBT decoded by this Reader when limits are enabled, so one packet cannot make
+	// the decoder allocate far more memory than it carries, however many NBT values it holds.
+	nbtBudget *nbt.Budget
 }
 
 // NewReader creates a new Reader using the io.ByteReader passed as underlying source to read bytes from.
@@ -219,6 +222,7 @@ func (r *Reader) Bytes(p *[]byte) {
 func (r *Reader) NBT(m *map[string]any, encoding nbt.Encoding) {
 	dec := nbt.NewDecoderWithEncoding(r.r, encoding)
 	dec.AllowZero = true
+	dec.Budget = r.untrustedNBTBudget()
 
 	if err := dec.Decode(m); err != nil {
 		r.panic(err)
@@ -227,9 +231,23 @@ func (r *Reader) NBT(m *map[string]any, encoding nbt.Encoding) {
 
 // NBTList reads a list of NBT tags from the underlying buffer.
 func (r *Reader) NBTList(m *[]any, encoding nbt.Encoding) {
-	if err := nbt.NewDecoderWithEncoding(r.r, encoding).Decode(m); err != nil {
+	dec := nbt.NewDecoderWithEncoding(r.r, encoding)
+	dec.Budget = r.untrustedNBTBudget()
+	if err := dec.Decode(m); err != nil {
 		r.panic(err)
 	}
+}
+
+// untrustedNBTBudget returns the NBT budget shared by everything this Reader decodes, or nil when limits
+// are disabled and the data is trusted.
+func (r *Reader) untrustedNBTBudget() *nbt.Budget {
+	if !r.limitsEnabled {
+		return nil
+	}
+	if r.nbtBudget == nil {
+		r.nbtBudget = nbt.NewBudget(nbt.DefaultUntrustedBudget)
+	}
+	return r.nbtBudget
 }
 
 // UUID reads a uuid.UUID from the underlying buffer.
@@ -463,6 +481,7 @@ func (r *Reader) itemUserData(shield bool) itemUserData {
 	}
 	buf := bytes.NewBuffer(extraData)
 	bufReader := NewReader(buf, r.shieldID, r.limitsEnabled)
+	bufReader.nbtBudget = r.untrustedNBTBudget()
 	var length int16
 	bufReader.Int16(&length)
 	switch length {

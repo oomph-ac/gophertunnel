@@ -162,6 +162,9 @@ func (e networkLittleEndian) String(r *offsetReader) (string, error) {
 	if length > maxStringSize {
 		return "", InvalidStringError{N: uint(length), Off: r.off, Err: errStringTooLong}
 	}
+	if err := r.checkAvailable(int64(length), "String"); err != nil {
+		return "", err
+	}
 	data := make([]byte, length)
 	if _, err := r.Read(data); err != nil {
 		return "", BufferOverrunError{Op: "String"}
@@ -198,11 +201,23 @@ func (e networkLittleEndian) Int32Slice(r *offsetReader) ([]int32, error) {
 	if r.Reader.Len() < int(n) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int32Slice", N: int(n)}
 	}
+	if err := r.checkBudget(n, 4); err != nil {
+		return nil, err
+	}
+	if err := r.charge(int64(n) * 4); err != nil {
+		return nil, err
+	}
 	m := make([]int32, n)
 	for i := int32(0); i < n; i++ {
 		m[i], err = e.Int32(r)
 		if err != nil {
+			if err := r.overLimit(); err != nil {
+				return nil, err
+			}
 			return nil, BufferOverrunError{Op: "Int32Slice"}
+		}
+		if err := r.overLimit(); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil
@@ -221,11 +236,23 @@ func (e networkLittleEndian) Int64Slice(r *offsetReader) ([]int64, error) {
 	if r.Reader.Len() < int(n) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int64Slice", N: int(n)}
 	}
+	if err := r.checkBudget(n, 8); err != nil {
+		return nil, err
+	}
+	if err := r.charge(int64(n) * 8); err != nil {
+		return nil, err
+	}
 	m := make([]int64, n)
 	for i := int32(0); i < n; i++ {
 		m[i], err = e.Int64(r)
 		if err != nil {
+			if err := r.overLimit(); err != nil {
+				return nil, err
+			}
 			return nil, BufferOverrunError{Op: "Int64Slice"}
+		}
+		if err := r.overLimit(); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil
