@@ -2,6 +2,7 @@ package nbt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"io"
@@ -299,6 +300,10 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 				return InvalidArraySizeError{Off: d.r.off, Op: "ByteArray", GoLength: val.Cap(), NBTLength: int(length)}
 			}
 		case isAny(val):
+			// Storing the array in an interface copies it once more.
+			if err := d.r.charge(int64(length)); err != nil {
+				return err
+			}
 		default:
 			return InvalidTypeError{Off: d.r.off, FieldType: val.Type(), Field: tagName, TagType: t}
 		}
@@ -320,6 +325,10 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 				return InvalidArraySizeError{Off: d.r.off, Op: "Int32Array", GoLength: val.Cap(), NBTLength: len(s)}
 			}
 		case isAny(val):
+			// Storing the array in an interface copies it once more.
+			if err := d.r.charge(int64(len(s)) * 4); err != nil {
+				return err
+			}
 		default:
 			return InvalidTypeError{Off: d.r.off, FieldType: val.Type(), Field: tagName, TagType: t}
 		}
@@ -342,13 +351,22 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 				return InvalidArraySizeError{Off: d.r.off, Op: "Int64Array", GoLength: val.Cap(), NBTLength: len(s)}
 			}
 		case isAny(val):
+			// Storing the array in an interface copies it once more.
+			if err := d.r.charge(int64(len(s)) * 8); err != nil {
+				return err
+			}
 		default:
 			return InvalidTypeError{Off: d.r.off, FieldType: val.Type(), Field: tagName, TagType: t}
 		}
 		val.Set(value)
 
 	case tagSlice:
+		// A list nested directly in a list never reads a tag, so the nesting limit is checked here too.
 		d.depth++
+		defer func() { d.depth-- }()
+		if d.depth >= maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
 		listTypeByte, err := d.r.ReadByte()
 		if err != nil {
 			return BufferOverrunError{Op: "Slice"}
@@ -397,7 +415,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		case tagInt32:
 			b, err := d.Encoding.Int32Slice(d.r)
 			if err != nil {
-				return err
+				return listError(err, "Int32Slice")
 			}
 			switch {
 			case k == reflect.Slice && val.Type().Elem().Kind() == reflect.Int32, isAny(val):
@@ -408,7 +426,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		case tagInt64:
 			b, err := d.Encoding.Int64Slice(d.r)
 			if err != nil {
-				return err
+				return listError(err, "Int64Slice")
 			}
 			switch {
 			case k == reflect.Slice && val.Type().Elem().Kind() == reflect.Int64, isAny(val):
@@ -435,7 +453,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 			if err = d.r.checkBudget(length, untrustedTagCost); err != nil {
 				return err
 			}
-			if err = d.r.charge(int64(length) * int64(sliceType.Elem().Size())); err != nil {
+			if err = d.r.reserve(length, int64(sliceType.Elem().Size())); err != nil {
 				return err
 			}
 			v := reflect.MakeSlice(sliceType, int(length), int(length))
@@ -454,7 +472,6 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 			}
 			val.Set(v)
 		}
-		d.depth--
 	case tagStruct:
 		d.depth++
 		switch val.Kind() {
@@ -528,7 +545,8 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 					// We reached the end of the compound.
 					break
 				}
-				if err := d.r.charge(int64(valType.Size())); err != nil {
+				// The value is allocated here and copied into the map's own storage when set.
+				if err := d.r.reserve(2, int64(valType.Size())); err != nil {
 					return err
 				}
 				value := reflect.New(valType).Elem()
@@ -610,4 +628,13 @@ func (d *Decoder) checkRemaining(length int, op string) error {
 // isAny checks if a reflect.Value has the type `any` or `interface{}`.
 func isAny(v reflect.Value) bool {
 	return v.Kind() == reflect.Interface && v.NumMethod() == 0
+}
+
+// listError returns the BufferOverrunError a numeric list has always reported for err, passing a budget
+// error through so callers can tell the two apart.
+func listError(err error, op string) error {
+	if errors.Is(err, BudgetExhaustedError{}) {
+		return err
+	}
+	return BufferOverrunError{Op: op}
 }

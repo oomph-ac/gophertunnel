@@ -194,6 +194,111 @@ func TestUntrustedBudgetStopsIntListRead(t *testing.T) {
 	}
 }
 
+// nestedLists encodes a root compound whose field "x" is a list nested directly in lists depth times, each
+// holding the next as its only element, two bytes a level.
+func nestedLists(depth int) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte(0x0A)
+	writeNBTString(&buf, "")
+	buf.WriteByte(0x09)
+	writeNBTString(&buf, "x")
+	for range depth {
+		buf.WriteByte(0x09)
+		writeZigzag32(&buf, 1)
+	}
+	buf.WriteByte(0x01) // the innermost list holds bytes and is empty
+	writeZigzag32(&buf, 0)
+	buf.WriteByte(0x00)
+	return buf.Bytes()
+}
+
+// TestListNestingDepthLimited nests lists 1000 deep. A list nested in a list never reads a tag, where the
+// nesting limit used to be checked, so this recursed without limit: millions of levels fit in a packet and
+// overflow the goroutine stack, which crashes the process. It must stop at the limit, trusted or not.
+func TestListNestingDepthLimited(t *testing.T) {
+	data := nestedLists(1000)
+	var m map[string]any
+	if err := UnmarshalEncoding(data, &m, NetworkLittleEndian); !errors.As(err, new(MaximumDepthReachedError)) {
+		t.Fatalf("trusted: err = %v, want MaximumDepthReachedError", err)
+	}
+	if err := decodeUntrusted(data, DefaultUntrustedBudget); !errors.As(err, new(MaximumDepthReachedError)) {
+		t.Fatalf("untrusted: err = %v, want MaximumDepthReachedError", err)
+	}
+}
+
+// TestNumericListsDoNotLeakDepth decodes a compound with 1000 int32 lists. Numeric lists must give back the
+// depth they take, or the compound is rejected as too deeply nested after 512 of them.
+func TestNumericListsDoNotLeakDepth(t *testing.T) {
+	fields := make(map[string]any, 1000)
+	for i := range 1000 {
+		fields[fmt.Sprint(i)] = []int32{1}
+	}
+	data, err := MarshalEncoding(fields, NetworkLittleEndian)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := UnmarshalEncoding(data, &m, NetworkLittleEndian); err != nil {
+		t.Fatalf("a compound of 1000 int32 lists was rejected: %v", err)
+	}
+	if len(m) != 1000 {
+		t.Fatalf("decoded %d fields, want 1000", len(m))
+	}
+}
+
+// TestUntrustedBudgetChargesTypedMapCopies decodes 1000 empty compounds into a map of 4 KiB values with a
+// budget that covers one copy of each value but not two. The value is allocated and then copied into the
+// map's own storage, so both copies count.
+func TestUntrustedBudgetChargesTypedMapCopies(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteByte(0x0A)
+	writeNBTString(&buf, "")
+	for i := range 1000 {
+		buf.WriteByte(0x0A)
+		writeNBTString(&buf, fmt.Sprint(i))
+		buf.WriteByte(0x00)
+	}
+	buf.WriteByte(0x00)
+
+	dec := NewDecoderWithEncoding(bytes.NewBuffer(buf.Bytes()), NetworkLittleEndian)
+	dec.Budget = NewBudget(6 << 20)
+	var m map[string]paddedValue
+	if err := dec.Decode(&m); !errors.As(err, new(BudgetExhaustedError)) {
+		t.Fatalf("err = %v, want BudgetExhaustedError", err)
+	}
+}
+
+// TestUntrustedBudgetChargesArrayBoxing decodes a 1 MiB TAG_Byte_Array into an interface with a budget that
+// covers the bytes read and the array they are copied into, but not the further copy that storing the array
+// in the interface makes.
+func TestUntrustedBudgetChargesArrayBoxing(t *testing.T) {
+	var arr [1 << 20]byte
+	data, err := MarshalEncoding(map[string]any{"x": arr}, NetworkLittleEndian)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeUntrusted(data, 5<<19); !errors.As(err, new(BudgetExhaustedError)) {
+		t.Fatalf("err = %v, want BudgetExhaustedError", err)
+	}
+}
+
+// TestTrustedNumericListErrorsUnchanged decodes an int32 list with a negative length without a budget. It must
+// keep reporting the BufferOverrunError it always has.
+func TestTrustedNumericListErrorsUnchanged(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteByte(0x0A)
+	writeNBTString(&buf, "")
+	buf.WriteByte(0x09)
+	writeNBTString(&buf, "x")
+	buf.WriteByte(0x03)
+	writeZigzag32(&buf, -1)
+	buf.WriteByte(0x00)
+	var m map[string]any
+	if err := UnmarshalEncoding(buf.Bytes(), &m, NetworkLittleEndian); !errors.As(err, new(BufferOverrunError)) {
+		t.Fatalf("err = %v, want BufferOverrunError", err)
+	}
+}
+
 // TestTruncatedStringNotAllocated decodes a string that declares 32767 bytes but carries none. The decoder
 // must reject it before allocating a buffer for the declared length.
 func TestTruncatedStringNotAllocated(t *testing.T) {

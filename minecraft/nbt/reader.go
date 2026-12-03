@@ -81,6 +81,18 @@ func (b *offsetReader) charge(n int64) error {
 	return nil
 }
 
+// reserve charges the storage of count values of size bytes each before it is allocated, without
+// overflowing however large count and size are.
+func (b *offsetReader) reserve(count int32, size int64) error {
+	if b.limit == 0 || size == 0 {
+		return nil
+	}
+	if int64(count) > (b.limit-b.used())/size {
+		return BudgetExhaustedError{}
+	}
+	return b.charge(int64(count) * size)
+}
+
 // overLimit reports an error if the bytes read and charged so far passed limit.
 func (b *offsetReader) overLimit() error {
 	if b.limit > 0 && b.used() > b.limit {
