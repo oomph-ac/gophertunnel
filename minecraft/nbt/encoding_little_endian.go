@@ -134,6 +134,9 @@ func (e littleEndian) String(r *offsetReader) (string, error) {
 	if int(strLen) > maxStringSize {
 		return "", InvalidStringError{Off: r.off, N: uint(uint16(strLen)), Err: errStringTooLong}
 	}
+	if err := r.checkAvailable(int64(strLen), "String"); err != nil {
+		return "", err
+	}
 	b := make([]byte, uint16(strLen))
 	if _, err := r.Read(b); err != nil {
 		return "", BufferOverrunError{Op: "String"}
@@ -151,6 +154,9 @@ func (e littleEndian) Int32Slice(r *offsetReader) ([]int32, error) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int32Slice", N: int(n)}
 	} else if minCap := int(n) * 4; r.Reader.Len() < minCap {
 		return nil, BufferOverrunError{Op: "Int32Slice"}
+	}
+	if err := r.checkBudget(n, 4); err != nil {
+		return nil, err
 	}
 	b := make([]byte, int(n)*4)
 	if _, err := r.Read(b); err != nil {
@@ -178,6 +184,9 @@ func (e littleEndian) Int64Slice(r *offsetReader) ([]int64, error) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int64Slice", N: int(n)}
 	} else if minCap := int(n) * 8; r.Reader.Len() < minCap {
 		return nil, BufferOverrunError{Op: "Int64Slice"}
+	}
+	if err := r.checkBudget(n, 8); err != nil {
+		return nil, err
 	}
 	b := make([]byte, int(n)*8)
 	if _, err := r.Read(b); err != nil {
@@ -322,6 +331,9 @@ func (e bigEndian) String(r *offsetReader) (string, error) {
 	if int(strLen) > maxStringSize {
 		return "", InvalidStringError{Off: r.off, N: uint(uint16(strLen)), Err: errStringTooLong}
 	}
+	if err := r.checkAvailable(int64(strLen), "String"); err != nil {
+		return "", err
+	}
 	b := make([]byte, uint16(strLen))
 	if _, err := r.Read(b); err != nil {
 		return "", BufferOverrunError{Op: "String"}
@@ -339,6 +351,9 @@ func (e bigEndian) Int32Slice(r *offsetReader) ([]int32, error) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int32Slice", N: int(n)}
 	} else if minCap := int(n) * 4; r.Reader.Len() < minCap {
 		return nil, BufferOverrunError{Op: "Int32Slice"}
+	}
+	if err := r.checkBudget(n, 4); err != nil {
+		return nil, err
 	}
 	b := make([]byte, int(n)*4)
 	if _, err := r.Read(b); err != nil {
@@ -366,6 +381,9 @@ func (e bigEndian) Int64Slice(r *offsetReader) ([]int64, error) {
 		return nil, InvalidLengthError{Off: r.off, Op: "Int64Slice", N: int(n)}
 	} else if minCap := int(n) * 8; r.Reader.Len() < minCap {
 		return nil, BufferOverrunError{Op: "Int64Slice"}
+	}
+	if err := r.checkBudget(n, 8); err != nil {
+		return nil, err
 	}
 	b := make([]byte, int(n)*8)
 	if _, err := r.Read(b); err != nil {

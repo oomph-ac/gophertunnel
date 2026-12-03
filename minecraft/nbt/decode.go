@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"io"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,6 +21,9 @@ type Decoder struct {
 	// technically invalid, but some implementations do this to represent an
 	// empty NBT tree.
 	AllowZero bool
+	// Budget, if set, marks the data as coming from an untrusted peer and bounds how much of it may be
+	// decoded. See Budget.
+	Budget *Budget
 
 	r     *offsetReader
 	depth int
@@ -44,6 +48,17 @@ func (d *Decoder) Decode(v any) error {
 	if val.Kind() != reflect.Pointer {
 		return NonPointerTypeError{ActualType: val.Type()}
 	}
+	if d.Budget != nil {
+		if d.Budget.left <= 0 {
+			return BudgetExhaustedError{}
+		}
+		start := d.r.used()
+		d.r.limit = start + min(d.Budget.left, math.MaxInt64-start)
+		defer func() {
+			d.Budget.left -= d.r.used() - start
+			d.r.limit = 0
+		}()
+	}
 	tagType, tagName, err := d.tag()
 	if err != nil {
 		return err
@@ -58,9 +73,13 @@ func (d *Decoder) Decode(v any) error {
 				clear(*m)
 			}
 		}
-		return nil
+		return d.r.overLimit()
 	}
-	return d.unmarshalTag(val.Elem(), tagType, tagName)
+	if err := d.unmarshalTag(val.Elem(), tagType, tagName); err != nil {
+		return err
+	}
+	// Reads are only checked at tag and element boundaries, so the final one can still pass the limit.
+	return d.r.overLimit()
 }
 
 // Unmarshal decodes a slice of NBT data into a pointer to a Go values passed. Marshal will use the
@@ -260,9 +279,16 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		if err = d.checkRemaining(int(length), "ByteArray"); err != nil {
 			return err
 		}
+		// The bytes are copied into an array of the same size, so untrusted data is charged for both.
+		if err = d.r.checkBudget(length, 2); err != nil {
+			return err
+		}
 		b := make([]byte, length)
 		if _, err := d.r.Read(b); err != nil {
 			return BufferOverrunError{Op: "ByteArray"}
+		}
+		if err = d.r.charge(int64(length)); err != nil {
+			return err
 		}
 		value := reflect.New(reflect.ArrayOf(int(length), byteType)).Elem()
 		reflect.Copy(value, reflect.ValueOf(b))
@@ -282,7 +308,9 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		if err != nil {
 			return err
 		}
-
+		if err := d.r.charge(int64(len(s)) * 4); err != nil {
+			return err
+		}
 		value := reflect.New(reflect.ArrayOf(len(s), int32Type)).Elem()
 		reflect.Copy(value, reflect.ValueOf(s))
 
@@ -302,7 +330,9 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		if err != nil {
 			return err
 		}
-
+		if err := d.r.charge(int64(len(s)) * 8); err != nil {
+			return err
+		}
 		value := reflect.New(reflect.ArrayOf(len(s), int64Type)).Elem()
 		reflect.Copy(value, reflect.ValueOf(s))
 
@@ -351,6 +381,9 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 			if err = d.checkRemaining(int(length), "ByteSlice"); err != nil {
 				return err
 			}
+			if err = d.r.checkBudget(length, 1); err != nil {
+				return err
+			}
 			b := make([]byte, length)
 			if _, err := d.r.Read(b); err != nil {
 				return BufferOverrunError{Op: "ByteSlice"}
@@ -364,7 +397,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		case tagInt32:
 			b, err := d.Encoding.Int32Slice(d.r)
 			if err != nil {
-				return BufferOverrunError{Op: "Int32Slice"}
+				return err
 			}
 			switch {
 			case k == reflect.Slice && val.Type().Elem().Kind() == reflect.Int32, isAny(val):
@@ -375,7 +408,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		case tagInt64:
 			b, err := d.Encoding.Int64Slice(d.r)
 			if err != nil {
-				return BufferOverrunError{Op: "Int64Slice"}
+				return err
 			}
 			switch {
 			case k == reflect.Slice && val.Type().Elem().Kind() == reflect.Int64, isAny(val):
@@ -396,8 +429,20 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 			if err = d.checkRemaining(int(length), "List"); err != nil {
 				return err
 			}
+			// The slice is allocated for the declared length before any element is read, so for untrusted
+			// data the length must also fit in the budget at one tag charge per element. Its storage is
+			// charged up front too, so nested lists cannot each allocate against the same budget.
+			if err = d.r.checkBudget(length, untrustedTagCost); err != nil {
+				return err
+			}
+			if err = d.r.charge(int64(length) * int64(sliceType.Elem().Size())); err != nil {
+				return err
+			}
 			v := reflect.MakeSlice(sliceType, int(length), int(length))
 			for i := 0; i < int(length); i++ {
+				if err := d.r.charge(untrustedTagCost); err != nil {
+					return err
+				}
 				if err := d.unmarshalTag(v.Index(i), listType, ""); err != nil {
 					// An error occurred during the decoding of one of the elements of the TAG_List, meaning it
 					// either had an invalid type or the NBT was invalid.
@@ -483,6 +528,9 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 					// We reached the end of the compound.
 					break
 				}
+				if err := d.r.charge(int64(valType.Size())); err != nil {
+					return err
+				}
 				value := reflect.New(valType).Elem()
 				if err := d.unmarshalTag(value, nestedTagType, nestedTagName); err != nil {
 					return err
@@ -532,6 +580,9 @@ func (d *Decoder) tag() (t tagType, tagName string, err error) {
 	}
 	if d.r.off >= maximumNetworkOffset && d.Encoding == NetworkLittleEndian {
 		return 0, "", MaximumBytesReadError{}
+	}
+	if err := d.r.charge(untrustedTagCost); err != nil {
+		return 0, "", err
 	}
 	tagTypeByte, err := d.r.ReadByte()
 	if err != nil {
