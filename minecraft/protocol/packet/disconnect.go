@@ -145,6 +145,17 @@ const (
 	DisconnectReasonNonceNotFound
 	DisconnectReasonNonceExpired
 	DisconnectReasonNonceNotValid
+	DisconnectReasonHostDisconnected
+	DisconnectReasonEditorJoinIntentPolicyFailure
+	DisconnectReasonNetherNetIdentityNotAllowed
+	DisconnectReasonInvalidName
+	DisconnectReasonExpiredToken
+	DisconnectReasonHostAcceptsNoTypeOfAuth
+	DisconnectReasonNotAuthenticatedFastFail
+	DisconnectReasonEditorNotAllowed
+	DisconnectReasonMissingStructureData
+	DisconnectReasonUnsupportedTransport
+	DisconnectReasonSubClientLoginNotBound
 )
 
 // Disconnect may be sent by the server to disconnect the client using an optional message to send as the
@@ -171,7 +182,14 @@ func (*Disconnect) ID() uint32 {
 
 func (pk *Disconnect) Marshal(io protocol.IO) {
 	io.Varint32(&pk.Reason)
-	io.Bool(&pk.HideDisconnectionScreen)
+	// The message variant selector is a varuint32 on the wire. Keep the
+	// existing bool API while converting it to the canonical selector.
+	messageSkipped := uint32(0)
+	if pk.HideDisconnectionScreen {
+		messageSkipped = 1
+	}
+	io.Varuint32(&messageSkipped)
+	pk.HideDisconnectionScreen = messageSkipped != 0
 	if !pk.HideDisconnectionScreen {
 		io.String(&pk.Message)
 		io.String(&pk.FilteredMessage)

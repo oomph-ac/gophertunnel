@@ -51,8 +51,8 @@ func newOffsetReader(r io.Reader) *offsetReader {
 	} else {
 		reader.Next = func(n int) []byte {
 			data := make([]byte, n)
-			_, _ = io.ReadAtLeast(reader, data, n)
-			return data
+			read, _ := io.ReadFull(reader, data)
+			return data[:read]
 		}
 	}
 	return reader
@@ -63,4 +63,20 @@ func (b *offsetReader) Read(p []byte) (n int, err error) {
 	n, err = io.ReadAtLeast(b.Reader, p, len(p))
 	b.off += int64(n)
 	return
+}
+
+// readArrayBytes validates a fixed-width array and only allocates for bytes actually received.
+func (b *offsetReader) readArrayBytes(count int32, width int, op string) ([]byte, error) {
+	if count < 0 || int64(count) > int64(int(^uint(0)>>1)/width) {
+		return nil, BufferOverrunError{Op: op}
+	}
+	length := int64(count) * int64(width)
+	if length > int64(b.Reader.Len()) {
+		return nil, BufferOverrunError{Op: op}
+	}
+	data := make([]byte, int(length))
+	if _, err := b.Read(data); err != nil {
+		return nil, BufferOverrunError{Op: op}
+	}
+	return data, nil
 }

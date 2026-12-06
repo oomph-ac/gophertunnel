@@ -86,6 +86,8 @@ func lookupStackRequestActionType(x StackRequestAction, id *uint8) bool {
 		*id = StackRequestActionCraftGrindstone
 	case *CraftLoomRecipeStackRequestAction:
 		*id = StackRequestActionCraftLoom
+	case *CraftReservedStackRequestAction:
+		*id = StackRequestActionCraftReserved
 	case *CraftNonImplementedStackRequestAction:
 		*id = StackRequestActionCraftNonImplementedDeprecated
 	case *CraftResultsDeprecatedStackRequestAction:
@@ -131,6 +133,8 @@ func lookupStackRequestAction(id uint8, x *StackRequestAction) bool {
 		*x = &CraftGrindstoneRecipeStackRequestAction{}
 	case StackRequestActionCraftLoom:
 		*x = &CraftLoomRecipeStackRequestAction{}
+	case StackRequestActionCraftReserved:
+		*x = &CraftReservedStackRequestAction{}
 	case StackRequestActionCraftNonImplementedDeprecated:
 		*x = &CraftNonImplementedStackRequestAction{}
 	case StackRequestActionCraftResultsDeprecated:
@@ -235,7 +239,7 @@ func (x *ItemStackResponse) Marshal(r IO) {
 	if len(x.ContainerInfo) != 0 {
 		containerInfo = Option(x.ContainerInfo)
 	}
-	DoubleOptionalFunc(r, &containerInfo, func(containerInfo *[]StackResponseContainerInfo) {
+	OptionalFunc(r, &containerInfo, func(containerInfo *[]StackResponseContainerInfo) {
 		Slice(r, containerInfo)
 	})
 	if value, ok := containerInfo.Value(); ok {
@@ -288,7 +292,7 @@ func (x *StackResponseSlotInfo) Marshal(r IO) {
 	if x.StackNetworkID > 0 {
 		stackNetworkID = Option(x.StackNetworkID)
 	}
-	DoubleOptionalFunc(r, &stackNetworkID, r.Varint32)
+	OptionalFunc(r, &stackNetworkID, r.Varint32)
 	if value, ok := stackNetworkID.Value(); ok {
 		x.StackNetworkID = value
 	}
@@ -326,6 +330,7 @@ const (
 	StackRequestActionCraftRecipeOptional
 	StackRequestActionCraftGrindstone
 	StackRequestActionCraftLoom
+	StackRequestActionCraftReserved
 	StackRequestActionCraftNonImplementedDeprecated
 	StackRequestActionCraftResultsDeprecated
 )
@@ -582,6 +587,21 @@ type CraftLoomRecipeStackRequestAction struct {
 func (c *CraftLoomRecipeStackRequestAction) Marshal(r IO) {
 	r.String(&c.Pattern)
 	r.Uint8(&c.TimesCrafted)
+}
+
+// CraftReservedStackRequestAction is a stack request action reserved for future use. It is currently
+// unknown what it is used for.
+type CraftReservedStackRequestAction struct {
+	// ReservedID is an identifier for the reserved action.
+	ReservedID string
+	// NumberOfCrafts is how many times the action was performed.
+	NumberOfCrafts byte
+}
+
+// Marshal ...
+func (c *CraftReservedStackRequestAction) Marshal(r IO) {
+	r.String(&c.ReservedID)
+	r.Uint8(&c.NumberOfCrafts)
 }
 
 // CraftNonImplementedStackRequestAction is an action sent for inventory actions that aren't yet implemented
